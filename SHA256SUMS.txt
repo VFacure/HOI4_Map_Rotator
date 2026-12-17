@@ -1,0 +1,2 @@
+f472bdb62b8de36abbac9e4e8a75dd0df125085b2eb3b8b1b11d1c5fbc2a9d5d  version.dll
+93c6bc68fb22a8546ae369eb48a21999a1965ef50d233abb6f826ea0d97e5f27  hoi4_map_rotator.ini

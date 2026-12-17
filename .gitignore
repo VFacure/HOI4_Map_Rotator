@@ -1,0 +1,14 @@
+build/
+dist/
+*.dll
+*.exe
+*.o
+*.obj
+*.pdb
+*.lib
+*.exp
+*.log
+*.zip
+__pycache__/
+*.pyc
+.vs/
