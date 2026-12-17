@@ -14,8 +14,8 @@ struct Config {
 
     // Virtual-key codes for keyboard yaw rotation (0 = disabled).
     // Default: Alt+Q / Alt+E rotate, Home resets to 0 degrees.
-    int vk_rotate_left = 0x51;   // 'Q'
-    int vk_rotate_right = 0x45;  // 'E'
+    int vk_rotate_left = 0x45;   // 'E'
+    int vk_rotate_right = 0x52;  // 'R'
     int vk_reset = 0x24;         // VK_HOME
     int vk_modifier = 0x12;      // VK_MENU (Alt); 0 = no modifier required
 

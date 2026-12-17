@@ -28,8 +28,8 @@ Default bindings (editable in `hoi4_map_rotator.ini`):
 |---|---|
 | Rotate map (mouse) | Hold middle mouse button and drag horizontally |
 | Rotate map (alternate mouse) | Hold Alt + right mouse button and drag horizontally |
-| Rotate counter-clockwise | Alt + Q |
-| Rotate clockwise | Alt + E |
+| Rotate counter-clockwise | Alt + E |
+| Rotate clockwise | Alt + R |
 | Reset to north-up | Home |
 
 ## Configuration
@@ -40,8 +40,8 @@ Edit `hoi4_map_rotator.ini` in any text editor. Changes take effect the next tim
 |---|---|---|
 | `enabled` | `true` | Turn the mod on or off without removing `version.dll` |
 | `modifier_key` | `Alt` | Modifier required for keyboard rotation (`Alt`, `Ctrl`, `Shift`, or `None`) |
-| `rotate_left_key` | `Q` | Key to rotate counter-clockwise |
-| `rotate_right_key` | `E` | Key to rotate clockwise |
+| `rotate_left_key` | `E` | Key to rotate counter-clockwise |
+| `rotate_right_key` | `R` | Key to rotate clockwise |
 | `reset_key` | `Home` | Key to snap back to 0 degrees |
 | `enable_middle_drag` | `true` | Allow middle-mouse horizontal drag rotation |
 | `enable_alt_right_drag` | `true` | Allow Alt + right-mouse horizontal drag rotation |
