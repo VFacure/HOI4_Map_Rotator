@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "builds": [
+    {
+      "version": "1.20.2.1",
+      "label": "Operation Postern v1.20.2.1.0f3f (cd8b)",
+      "pe_timestamp": "0x6B201DE4",
+      "size_of_image": "0x038B5000",
+      "rvas": {
+        "CMapCamera::Update": "0x012F9100",
+        "CCamera::UpdateMatrices": "0x02360510",
+        "CMapCamera::ComputePanDelta": "0x012F7F00",
+        "CMapCamera::UpdateGroundFrustum": "0x012F7380",
+        "CMapCamera::UpdateWrapCameras": "0x012F7730"
+      }
+    }
+  ]
+}

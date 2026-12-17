@@ -1,12 +1,15 @@
 [CmdletBinding()]
 param(
     [string]$Toolchain = '',
-    [string]$OutputDirectory = "$PSScriptRoot\build",
+    [string]$OutputDirectory = '',
     [switch]$ReleaseOnly
 )
 
 $ErrorActionPreference = 'Stop'
 $projectRoot = (Resolve-Path -LiteralPath $PSScriptRoot).Path
+if (-not $OutputDirectory) {
+    $OutputDirectory = Join-Path $projectRoot 'build'
+}
 
 function Resolve-Toolchain {
     param([string]$Requested)
@@ -101,6 +104,16 @@ if (-not $ReleaseOnly) {
             $testPatternsCpp `
             -o "$out\test_patterns.exe"
         if ($LASTEXITCODE -ne 0) { throw 'test_patterns.exe build failed' }
+    }
+
+    $testAllOrNothingCpp = Join-Path $projectRoot 'tests\test_all_or_nothing.cpp'
+    if (Test-Path -LiteralPath $testAllOrNothingCpp) {
+        & $cxx --target=x86_64-w64-mingw32 @reproFlags @reproLink `
+            -std=c++20 -O2 -Wall -Wextra -static `
+            -I "$projectRoot\src" -I "$minhookDir\include" `
+            $testAllOrNothingCpp $cameraHooksCpp @minhookObjs -luser32 -lkernel32 `
+            -o "$out\test_all_or_nothing.exe"
+        if ($LASTEXITCODE -ne 0) { throw 'test_all_or_nothing.exe build failed' }
     }
 }
 

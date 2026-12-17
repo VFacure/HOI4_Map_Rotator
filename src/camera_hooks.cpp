@@ -2,6 +2,7 @@
 #include <windows.h>
 
 #include "camera_hooks.h"
+#include "known_builds.h"
 #include "patterns.h"
 
 #include "MinHook.h"
@@ -47,6 +48,7 @@ LogFn g_log = nullptr;
 
 std::atomic<bool> g_initialized{false};
 std::atomic<bool> g_mh_initialized{false};
+std::atomic<size_t> g_installed_hook_count{0};
 
 // Resolved original / trampoline pointers.
 void* g_addr_map_cam_update = nullptr;
@@ -69,6 +71,16 @@ std::atomic<bool> g_force_refresh{false};
 bool g_dragging = false;
 POINT g_last_cursor{0, 0};
 bool g_reset_was_down = false;
+
+void LogWith(LogFn log_fn, const char* fmt, ...) {
+    if (!log_fn) return;
+    char buf[512];
+    va_list args;
+    va_start(args, fmt);
+    std::vsnprintf(buf, sizeof(buf), fmt, args);
+    va_end(args);
+    log_fn(buf);
+}
 
 void LogFmt(const char* fmt, ...) {
     if (!g_log) return;
@@ -112,8 +124,9 @@ bool IsKeyDown(int vk) {
     return vk > 0 && (GetAsyncKeyState(vk) & 0x8000) != 0;
 }
 
-// Finds the .text section of the loaded main executable module.
-bool GetMainExecutableTextSection(const uint8_t*& out_base, size_t& out_size, uintptr_t& out_module_base) {
+// Finds the PE header fingerprint and .text section of the loaded main executable module.
+bool GetMainExecutablePeInfo(PeTextInfo& out) {
+    out = PeTextInfo{};
     HMODULE mod = GetModuleHandleW(nullptr);
     if (!mod) return false;
 
@@ -127,31 +140,63 @@ bool GetMainExecutableTextSection(const uint8_t*& out_base, size_t& out_size, ui
     const IMAGE_SECTION_HEADER* sec = IMAGE_FIRST_SECTION(nt);
     for (WORD i = 0; i < nt->FileHeader.NumberOfSections; ++i) {
         if (std::memcmp(sec[i].Name, ".text", 5) == 0) {
-            out_base = base + sec[i].VirtualAddress;
-            out_size = sec[i].Misc.VirtualSize;
-            out_module_base = reinterpret_cast<uintptr_t>(base);
+            out.module_base = reinterpret_cast<uintptr_t>(base);
+            out.text_base = base + sec[i].VirtualAddress;
+            out.text_size = sec[i].Misc.VirtualSize;
+            out.text_rva = sec[i].VirtualAddress;
+            out.pe_timestamp = nt->FileHeader.TimeDateStamp;
+            out.size_of_image = nt->OptionalHeader.SizeOfImage;
             return true;
         }
     }
     return false;
 }
 
-void* ResolveUniquePattern(const uint8_t* text_base,
-                           size_t text_size,
-                           uintptr_t module_base,
-                           const PatternSpec& spec) {
-    const PatternMatchResult res = ScanPattern(text_base, text_size, spec.signature);
-    if (res.match_count != 1) {
-        LogFmt("Pattern '%s' failed: expected 1 match, found %zu%s",
-               spec.name,
-               res.match_count,
-               spec.required ? " (REQUIRED)" : " (optional, degrading gracefully)");
+void* VerifyKnownBuildRva(const PeTextInfo& pe,
+                          uint32_t rva,
+                          const PatternSpec& spec,
+                          LogFn log_fn) {
+    if (rva < pe.text_rva) {
+        LogWith(log_fn,
+                "Known-build RVA 0x%08X for '%s' precedes .text (0x%08X)",
+                rva,
+                spec.name,
+                pe.text_rva);
         return nullptr;
     }
-    const uintptr_t addr = reinterpret_cast<uintptr_t>(text_base) + res.first_offset;
-    const uintptr_t rva = addr - module_base;
-    LogFmt("Resolved '%s' at RVA 0x%llX", spec.name, static_cast<unsigned long long>(rva));
-    return reinterpret_cast<void*>(addr);
+    const size_t off = static_cast<size_t>(rva - pe.text_rva);
+    if (off >= pe.text_size) {
+        LogWith(log_fn,
+                "Known-build RVA 0x%08X for '%s' is outside .text (size 0x%zX)",
+                rva,
+                spec.name,
+                pe.text_size);
+        return nullptr;
+    }
+    const uint8_t* ptr = pe.text_base + off;
+    const size_t avail = pe.text_size - off;
+    if (!MatchesPatternAt(ptr, avail, spec.signature)) {
+        LogWith(log_fn,
+                "Known-build prologue sanity check FAILED for '%s' at RVA 0x%08X",
+                spec.name,
+                rva);
+        return nullptr;
+    }
+    return const_cast<uint8_t*>(ptr);
+}
+
+void* ResolveUniquePattern(const PeTextInfo& pe, const PatternSpec& spec, LogFn log_fn) {
+    const PatternMatchResult res = ScanPattern(pe.text_base, pe.text_size, spec.signature);
+    if (res.match_count != 1) {
+        LogWith(log_fn,
+                "Pattern scan '%s' failed: expected 1 unique match, found %zu",
+                spec.name,
+                res.match_count);
+        return nullptr;
+    }
+    const uint32_t rva = pe.text_rva + static_cast<uint32_t>(res.first_offset);
+    LogWith(log_fn, "Pattern scan resolved '%s' at RVA 0x%08X", spec.name, rva);
+    return const_cast<uint8_t*>(pe.text_base + res.first_offset);
 }
 
 // Writes the rotated Position + LookAt + Up into the primary CCamera of map_cam
@@ -341,9 +386,107 @@ Vec3* __fastcall DetourComputePanDelta(void* self,
     return result;
 }
 
+void ResetInternalState() {
+    g_addr_map_cam_update = nullptr;
+    g_addr_ccam_update_matrices = nullptr;
+    g_addr_compute_pan_delta = nullptr;
+    g_orig_map_cam_update = nullptr;
+    g_orig_ccam_update_matrices = nullptr;
+    g_orig_compute_pan_delta = nullptr;
+    g_fn_update_ground_frustum = nullptr;
+    g_fn_update_wrap_cameras = nullptr;
+    g_active_map_cam.store(nullptr, std::memory_order_release);
+    g_installed_hook_count.store(0, std::memory_order_release);
+    g_initialized.store(false, std::memory_order_release);
+}
+
 }  // namespace
 
-bool Init(const Config& cfg, LogFn log_fn) {
+bool ResolveTargets(const PeTextInfo& pe, ResolvedTargets& out, LogFn log_fn) {
+    out = ResolvedTargets{};
+    if (!pe.text_base || pe.text_size == 0) {
+        LogWith(log_fn, "Invalid PE .text section info; cannot resolve hook targets");
+        return false;
+    }
+
+    // 1. Check the compiled known-builds table first (TimeDateStamp + SizeOfImage).
+    const KnownBuildEntry* known = FindKnownBuild(pe.pe_timestamp, pe.size_of_image);
+    if (known) {
+        LogWith(log_fn,
+                "Matched known build %s (%s) [TimeDateStamp=0x%08X, SizeOfImage=0x%08X]",
+                known->version,
+                known->label,
+                pe.pe_timestamp,
+                pe.size_of_image);
+
+        void* p_update = VerifyKnownBuildRva(pe, known->rva_map_camera_update, kPatMapCameraUpdate, log_fn);
+        void* p_matrices =
+            VerifyKnownBuildRva(pe, known->rva_ccamera_update_matrices, kPatCCameraUpdateMatrices, log_fn);
+        void* p_pan =
+            VerifyKnownBuildRva(pe, known->rva_compute_pan_delta, kPatMapCameraComputePanDelta, log_fn);
+        void* p_frustum =
+            VerifyKnownBuildRva(pe, known->rva_update_ground_frustum, kPatMapCameraUpdateGroundFrustum, log_fn);
+        void* p_wrap =
+            VerifyKnownBuildRva(pe, known->rva_update_wrap_cameras, kPatMapCameraUpdateWrapCameras, log_fn);
+
+        if (p_update && p_matrices && p_pan && p_frustum && p_wrap) {
+            out.map_camera_update = p_update;
+            out.ccamera_update_matrices = p_matrices;
+            out.compute_pan_delta = p_pan;
+            out.update_ground_frustum = p_frustum;
+            out.update_wrap_cameras = p_wrap;
+            out.source = ResolutionSource::KnownBuild;
+            out.matched_build = known;
+            LogWith(log_fn,
+                    "Verified all 5 known-build RVAs (Update=0x%08X, UpdateMatrices=0x%08X, "
+                    "ComputePanDelta=0x%08X, UpdateGroundFrustum=0x%08X, UpdateWrapCameras=0x%08X)",
+                    known->rva_map_camera_update,
+                    known->rva_ccamera_update_matrices,
+                    known->rva_compute_pan_delta,
+                    known->rva_update_ground_frustum,
+                    known->rva_update_wrap_cameras);
+            return true;
+        }
+
+        LogWith(log_fn,
+                "Known-build prologue verification failed for %s; falling back to .text pattern scan",
+                known->version);
+    } else {
+        LogWith(log_fn,
+                "Build [TimeDateStamp=0x%08X, SizeOfImage=0x%08X] not in known-builds table; "
+                "falling back to .text pattern scan (%zu bytes)",
+                pe.pe_timestamp,
+                pe.size_of_image,
+                pe.text_size);
+    }
+
+    // 2. Fallback: full .text byte-pattern scan. All 5 sites must resolve uniquely.
+    void* p_update = ResolveUniquePattern(pe, kPatMapCameraUpdate, log_fn);
+    void* p_matrices = ResolveUniquePattern(pe, kPatCCameraUpdateMatrices, log_fn);
+    void* p_pan = ResolveUniquePattern(pe, kPatMapCameraComputePanDelta, log_fn);
+    void* p_frustum = ResolveUniquePattern(pe, kPatMapCameraUpdateGroundFrustum, log_fn);
+    void* p_wrap = ResolveUniquePattern(pe, kPatMapCameraUpdateWrapCameras, log_fn);
+
+    if (!p_update || !p_matrices || !p_pan || !p_frustum || !p_wrap) {
+        LogWith(log_fn,
+                "All-or-nothing guard: one or more required sites failed to resolve; "
+                "aborting with 0 hooks installed");
+        out = ResolvedTargets{};
+        return false;
+    }
+
+    out.map_camera_update = p_update;
+    out.ccamera_update_matrices = p_matrices;
+    out.compute_pan_delta = p_pan;
+    out.update_ground_frustum = p_frustum;
+    out.update_wrap_cameras = p_wrap;
+    out.source = ResolutionSource::PatternFallback;
+    out.matched_build = nullptr;
+    LogWith(log_fn, "Fallback pattern scan resolved all 5 required sites uniquely");
+    return true;
+}
+
+bool InitWithTargets(const Config& cfg, const ResolvedTargets& targets, LogFn log_fn) {
     if (g_initialized.load(std::memory_order_acquire)) {
         return true;
     }
@@ -354,75 +497,132 @@ bool Init(const Config& cfg, LogFn log_fn) {
     g_target_yaw.store(0.0f, std::memory_order_relaxed);
     g_force_refresh.store(false, std::memory_order_relaxed);
     g_active_map_cam.store(nullptr, std::memory_order_relaxed);
+    g_installed_hook_count.store(0, std::memory_order_relaxed);
 
-    const uint8_t* text_base = nullptr;
-    size_t text_size = 0;
-    uintptr_t module_base = 0;
-    if (!GetMainExecutableTextSection(text_base, text_size, module_base)) {
-        LogFmt("Failed to locate .text section of host executable");
-        return false;
+    // Strict all-or-nothing check: every required site must be present before touching MinHook.
+    struct SiteCheck {
+        const char* name;
+        void* ptr;
+    };
+    const SiteCheck required_sites[] = {
+        {kPatMapCameraUpdate.name, targets.map_camera_update},
+        {kPatCCameraUpdateMatrices.name, targets.ccamera_update_matrices},
+        {kPatMapCameraComputePanDelta.name, targets.compute_pan_delta},
+        {kPatMapCameraUpdateGroundFrustum.name, targets.update_ground_frustum},
+        {kPatMapCameraUpdateWrapCameras.name, targets.update_wrap_cameras},
+    };
+    bool any_missing = false;
+    for (const auto& site : required_sites) {
+        if (!site.ptr) {
+            LogFmt("All-or-nothing guard: missing required site '%s'", site.name);
+            any_missing = true;
+        }
     }
-    LogFmt("Scanning .text section (%zu bytes)", text_size);
-
-    g_addr_map_cam_update = ResolveUniquePattern(text_base, text_size, module_base, kPatMapCameraUpdate);
-    g_addr_ccam_update_matrices =
-        ResolveUniquePattern(text_base, text_size, module_base, kPatCCameraUpdateMatrices);
-    g_addr_compute_pan_delta =
-        ResolveUniquePattern(text_base, text_size, module_base, kPatMapCameraComputePanDelta);
-    g_fn_update_ground_frustum = reinterpret_cast<MapCameraHelperFn>(
-        ResolveUniquePattern(text_base, text_size, module_base, kPatMapCameraUpdateGroundFrustum));
-    g_fn_update_wrap_cameras = reinterpret_cast<MapCameraHelperFn>(
-        ResolveUniquePattern(text_base, text_size, module_base, kPatMapCameraUpdateWrapCameras));
-
-    if (!g_addr_map_cam_update || !g_addr_ccam_update_matrices) {
-        LogFmt("Required camera patterns missing; leaving game unmodified");
+    if (any_missing) {
+        LogFmt("Aborting hook installation; leaving game unmodified (0 hooks active)");
+        ResetInternalState();
         return false;
     }
 
     const MH_STATUS mh_init = MH_Initialize();
     if (mh_init != MH_OK && mh_init != MH_ERROR_ALREADY_INITIALIZED) {
-        LogFmt("MH_Initialize failed (%d)", static_cast<int>(mh_init));
+        LogFmt("MH_Initialize failed (%d); leaving game unmodified", static_cast<int>(mh_init));
+        ResetInternalState();
         return false;
     }
     g_mh_initialized.store(true, std::memory_order_release);
 
-    if (MH_CreateHook(g_addr_ccam_update_matrices,
-                      reinterpret_cast<void*>(&DetourCCameraUpdateMatrices),
-                      reinterpret_cast<void**>(&g_orig_ccam_update_matrices)) != MH_OK) {
-        LogFmt("MH_CreateHook failed for CCamera::UpdateMatrices");
-        Shutdown();
-        return false;
-    }
+    struct HookSpec {
+        const char* name;
+        void* target;
+        void* detour;
+        void** original_out;
+        void** tracked_addr;
+    };
+    const HookSpec hooks[] = {
+        {
+            kPatCCameraUpdateMatrices.name,
+            targets.ccamera_update_matrices,
+            reinterpret_cast<void*>(&DetourCCameraUpdateMatrices),
+            reinterpret_cast<void**>(&g_orig_ccam_update_matrices),
+            &g_addr_ccam_update_matrices,
+        },
+        {
+            kPatMapCameraUpdate.name,
+            targets.map_camera_update,
+            reinterpret_cast<void*>(&DetourMapCameraUpdate),
+            reinterpret_cast<void**>(&g_orig_map_cam_update),
+            &g_addr_map_cam_update,
+        },
+        {
+            kPatMapCameraComputePanDelta.name,
+            targets.compute_pan_delta,
+            reinterpret_cast<void*>(&DetourComputePanDelta),
+            reinterpret_cast<void**>(&g_orig_compute_pan_delta),
+            &g_addr_compute_pan_delta,
+        },
+    };
 
-    if (MH_CreateHook(g_addr_map_cam_update,
-                      reinterpret_cast<void*>(&DetourMapCameraUpdate),
-                      reinterpret_cast<void**>(&g_orig_map_cam_update)) != MH_OK) {
-        LogFmt("MH_CreateHook failed for CMapCamera::Update");
-        Shutdown();
-        return false;
-    }
-
-    if (g_addr_compute_pan_delta) {
-        if (MH_CreateHook(g_addr_compute_pan_delta,
-                          reinterpret_cast<void*>(&DetourComputePanDelta),
-                          reinterpret_cast<void**>(&g_orig_compute_pan_delta)) != MH_OK) {
-            LogFmt("MH_CreateHook failed for CMapCamera::ComputePanDelta (continuing without pan toggle hook)");
-            g_addr_compute_pan_delta = nullptr;
+    size_t created_count = 0;
+    for (const auto& h : hooks) {
+        const MH_STATUS st = MH_CreateHook(h.target, h.detour, h.original_out);
+        if (st != MH_OK) {
+            LogFmt("MH_CreateHook failed for '%s' (status=%d); rolling back %zu previously created hook(s)",
+                   h.name,
+                   static_cast<int>(st),
+                   created_count);
+            Shutdown();
+            return false;
         }
+        *h.tracked_addr = h.target;
+        ++created_count;
     }
 
-    if (MH_EnableHook(MH_ALL_HOOKS) != MH_OK) {
-        LogFmt("MH_EnableHook failed");
+    const MH_STATUS enable_st = MH_EnableHook(MH_ALL_HOOKS);
+    if (enable_st != MH_OK) {
+        LogFmt("MH_EnableHook failed (status=%d); rolling back all %zu hook(s)",
+               static_cast<int>(enable_st),
+               created_count);
         Shutdown();
         return false;
     }
 
+    g_fn_update_ground_frustum = reinterpret_cast<MapCameraHelperFn>(targets.update_ground_frustum);
+    g_fn_update_wrap_cameras = reinterpret_cast<MapCameraHelperFn>(targets.update_wrap_cameras);
+    g_installed_hook_count.store(created_count, std::memory_order_release);
     g_initialized.store(true, std::memory_order_release);
-    LogFmt("Installed hooks: CMapCamera::Update, CCamera::UpdateMatrices%s%s%s",
-           g_addr_compute_pan_delta ? ", CMapCamera::ComputePanDelta" : "",
-           g_fn_update_ground_frustum ? " (+UpdateGroundFrustum)" : "",
-           g_fn_update_wrap_cameras ? " (+UpdateWrapCameras)" : "");
+
+    const char* mode_label =
+        (targets.source == ResolutionSource::KnownBuild)
+            ? "known-build table"
+            : ((targets.source == ResolutionSource::PatternFallback) ? "pattern-scan fallback" : "direct");
+    LogFmt("Installed all %zu hooks cleanly via %s: CMapCamera::Update, CCamera::UpdateMatrices, "
+           "CMapCamera::ComputePanDelta (+UpdateGroundFrustum, +UpdateWrapCameras)",
+           created_count,
+           mode_label);
     return true;
+}
+
+bool Init(const Config& cfg, LogFn log_fn) {
+    if (g_initialized.load(std::memory_order_acquire)) {
+        return true;
+    }
+
+    g_cfg = cfg;
+    g_log = log_fn;
+
+    PeTextInfo pe{};
+    if (!GetMainExecutablePeInfo(pe)) {
+        LogFmt("Failed to locate .text section of host executable; leaving game unmodified");
+        return false;
+    }
+
+    ResolvedTargets targets{};
+    if (!ResolveTargets(pe, targets, log_fn)) {
+        return false;
+    }
+
+    return InitWithTargets(cfg, targets, log_fn);
 }
 
 void Shutdown() {
@@ -434,16 +634,15 @@ void Shutdown() {
         MH_Uninitialize();
     }
 
-    g_addr_map_cam_update = nullptr;
-    g_addr_ccam_update_matrices = nullptr;
-    g_addr_compute_pan_delta = nullptr;
-    g_orig_map_cam_update = nullptr;
-    g_orig_ccam_update_matrices = nullptr;
-    g_orig_compute_pan_delta = nullptr;
-    g_fn_update_ground_frustum = nullptr;
-    g_fn_update_wrap_cameras = nullptr;
-    g_active_map_cam.store(nullptr, std::memory_order_release);
-    g_initialized.store(false, std::memory_order_release);
+    ResetInternalState();
+}
+
+bool IsInitialized() {
+    return g_initialized.load(std::memory_order_acquire);
+}
+
+size_t GetInstalledHookCount() {
+    return g_installed_hook_count.load(std::memory_order_acquire);
 }
 
 float GetYawRadians() {

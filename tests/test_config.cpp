@@ -40,8 +40,8 @@ int main() {
     ParseConfigText("", cfg);
     Check(cfg.enabled == true, "default enabled");
     Check(cfg.vk_modifier == 0x12, "default modifier Alt");
-    Check(cfg.vk_rotate_left == 0x51, "default left Q");
-    Check(cfg.vk_rotate_right == 0x45, "default right E");
+    Check(cfg.vk_rotate_left == 0x45, "default left E");
+    Check(cfg.vk_rotate_right == 0x52, "default right R");
     Check(cfg.vk_reset == 0x24, "default reset Home");
     Check(cfg.enable_middle_drag == true, "default middle drag");
     Check(cfg.enable_alt_right_drag == true, "default alt right drag");

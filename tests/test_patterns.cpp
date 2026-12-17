@@ -1,6 +1,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 
+#include "known_builds.h"
 #include "patterns.h"
 
 #include <cmath>
@@ -31,7 +32,19 @@ bool TestScannerUnit() {
         std::cerr << "FAIL: zero-match detection\n";
         return false;
     }
-    std::cout << "[OK] Scanner unit tests passed\n";
+    if (!MatchesPatternAt(buf, sizeof(buf), "48 8B C4 ?? 22 57")) {
+        std::cerr << "FAIL: MatchesPatternAt positive check\n";
+        return false;
+    }
+    if (MatchesPatternAt(buf, sizeof(buf), "48 8B C4 99 22 57")) {
+        std::cerr << "FAIL: MatchesPatternAt negative check\n";
+        return false;
+    }
+    if (MatchesPatternAt(buf, 3, "48 8B C4 11")) {
+        std::cerr << "FAIL: MatchesPatternAt bounds check\n";
+        return false;
+    }
+    std::cout << "[OK] Scanner & prologue matcher unit tests passed\n";
     return true;
 }
 
@@ -47,7 +60,6 @@ bool TestYawMath() {
         std::cerr << "FAIL: yaw 90 deg math\n";
         return false;
     }
-    // Distance from look-at must be invariant under rotation.
     const float d0 = std::hypot(dx, dz);
     const float d1 = std::hypot(rx, rz);
     if (std::fabs(d0 - d1) > 1e-4f) {
@@ -112,14 +124,17 @@ int main(int argc, char** argv) {
     }
 
     const uint64_t image_base = nt->OptionalHeader.ImageBase;
+    const uint32_t pe_timestamp = nt->FileHeader.TimeDateStamp;
+    const uint32_t size_of_image = nt->OptionalHeader.SizeOfImage;
     const uint8_t* text_data = image.data() + text_sec->PointerToRawData;
     const size_t text_size = text_sec->SizeOfRawData;
 
-    std::printf("Loaded %s (.text raw=0x%lX size=0x%zX VA=0x%llX)\n",
+    std::printf("Loaded %s (TimeDateStamp=0x%08X SizeOfImage=0x%08X .text raw=0x%lX size=0x%zX)\n",
                 exe_path,
+                pe_timestamp,
+                size_of_image,
                 static_cast<unsigned long>(text_sec->PointerToRawData),
-                text_size,
-                static_cast<unsigned long long>(image_base + text_sec->VirtualAddress));
+                text_size);
 
     const PatternSpec specs[] = {
         kPatMapCameraUpdate,
@@ -129,19 +144,22 @@ int main(int argc, char** argv) {
         kPatMapCameraUpdateWrapCameras,
     };
 
+    uint32_t scanned_rvas[5] = {};
     bool all_ok = true;
-    for (const auto& spec : specs) {
+    for (size_t i = 0; i < 5; ++i) {
+        const auto& spec = specs[i];
         const PatternMatchResult res = ScanPattern(text_data, text_size, spec.signature);
         if (res.match_count != 1) {
             std::printf("[FAIL] %-34s matches=%zu (expected 1)\n", spec.name, res.match_count);
             all_ok = false;
             continue;
         }
-        const uint64_t rva = text_sec->VirtualAddress + res.first_offset;
+        const uint32_t rva = text_sec->VirtualAddress + static_cast<uint32_t>(res.first_offset);
+        scanned_rvas[i] = rva;
         const uint64_t va = image_base + rva;
-        std::printf("[OK]   %-34s matches=1  RVA=0x%08llX  VA=0x%llX  bytes=",
+        std::printf("[OK]   %-34s matches=1  RVA=0x%08X  VA=0x%llX  bytes=",
                     spec.name,
-                    static_cast<unsigned long long>(rva),
+                    rva,
                     static_cast<unsigned long long>(va));
         for (size_t b = 0; b < 8 && (res.first_offset + b) < text_size; ++b) {
             std::printf("%02X ", text_data[res.first_offset + b]);
@@ -153,6 +171,39 @@ int main(int argc, char** argv) {
         std::cerr << "One or more patterns failed unique resolution.\n";
         return 1;
     }
-    std::cout << "All 5 hoi4.exe patterns resolved uniquely (1 match each).\n";
+
+    // Verify known-build lookup hits on this hoi4.exe and matches all 5 RVAs + prologues.
+    const KnownBuildEntry* known = FindKnownBuild(pe_timestamp, size_of_image);
+    if (!known) {
+        std::cerr << "FAIL: FindKnownBuild missed current hoi4.exe build\n";
+        return 1;
+    }
+    const uint32_t known_rvas[5] = {
+        known->rva_map_camera_update,
+        known->rva_ccamera_update_matrices,
+        known->rva_compute_pan_delta,
+        known->rva_update_ground_frustum,
+        known->rva_update_wrap_cameras,
+    };
+    for (size_t i = 0; i < 5; ++i) {
+        if (known_rvas[i] != scanned_rvas[i]) {
+            std::cerr << "FAIL: Known-build RVA mismatch for " << specs[i].name << "\n";
+            return 1;
+        }
+        const size_t off = known_rvas[i] - text_sec->VirtualAddress;
+        if (!MatchesPatternAt(text_data + off, text_size - off, specs[i].signature)) {
+            std::cerr << "FAIL: Known-build prologue check failed for " << specs[i].name << "\n";
+            return 1;
+        }
+    }
+    if (FindKnownBuild(pe_timestamp ^ 0xFFFFFFFFu, size_of_image) != nullptr) {
+        std::cerr << "FAIL: Unknown PE fingerprint unexpectedly matched known-builds table\n";
+        return 1;
+    }
+
+    std::printf("[OK] Known-build lookup hit (%s: %s) and verified all 5 RVAs & prologues.\n",
+                known->version,
+                known->label);
+    std::cout << "All 5 hoi4.exe patterns and known-build checks passed.\n";
     return 0;
 }

@@ -1,0 +1,60 @@
+name: Unsupported Hearts of Iron IV version
+description: The mod turned itself off because your game build isn't supported yet.
+title: "Unsupported version: Hearts of Iron IV "
+labels: ["unsupported version"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for letting me know. When a Hearts of Iron IV patch changes the camera or input code, the mod turns
+        itself off so your game runs unmodified until a port lands.
+
+        If you have an AI coding agent, please port it yourself and open a pull request instead. I can only build the
+        versions I have. CONTRIBUTING.md shows how.
+
+        Attach `hoi4_map_rotator.log` from your Hearts of Iron IV folder (where `hoi4.exe` is). It records your
+        executable's PE fingerprint and which hook site missed.
+  - type: input
+    id: version
+    attributes:
+      label: Game version
+      description: As the launcher or main menu shows it, for example "Operation Postern v1.20.2.1 (cd8b)".
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: hoi4_map_rotator.log
+      description: Drag the file in here, or paste what's in it.
+    validations:
+      required: true
+  - type: dropdown
+    id: branch
+    attributes:
+      label: Steam branch
+      description: Steam > Hearts of Iron IV > Properties > Betas.
+      options:
+        - The default (no beta)
+        - A beta or an older version branch
+        - Other store (Microsoft Store, Game Pass, etc.)
+        - I don't know
+    validations:
+      required: true
+  - type: dropdown
+    id: port
+    attributes:
+      label: Can you port it with an AI coding agent?
+      description: CONTRIBUTING.md explains how.
+      options:
+        - Yes, I'll open a pull request
+        - No, I don't have an AI coding agent
+        - I tried, and my agent got stuck (say where in the notes)
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: Notes
+      description: Anything else, like where a port got stuck.
+    validations:
+      required: false

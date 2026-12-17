@@ -71,7 +71,7 @@ inline constexpr PatternSpec kPatMapCameraComputePanDelta = {
     "48 8B C4 48 89 58 08 57 48 81 EC C0 00 00 00 0F 29 70 E8 41 0F B6 D9 "
     "F3 0F 10 71 10 4C 8D 4C 24 30 0F 29 78 D8 48 8B FA 44 0F 29 40 C8 0F 57 D2 "
     "F3 44 0F 10 41 14",
-    false
+    true
 };
 
 inline constexpr PatternSpec kPatMapCameraUpdateGroundFrustum = {
@@ -79,14 +79,14 @@ inline constexpr PatternSpec kPatMapCameraUpdateGroundFrustum = {
     "48 8B C4 48 89 58 08 48 89 78 10 55 48 8D 68 A1 48 81 EC B0 00 00 00 "
     "66 0F 6F 05 ?? ?? ?? ?? 4C 8D 4D D7 66 0F 6F 0D ?? ?? ?? ?? 4C 8D 45 C7 "
     "0F 29 70 E8 48 8D 55 E7",
-    false
+    true
 };
 
 inline constexpr PatternSpec kPatMapCameraUpdateWrapCameras = {
     "CMapCamera::UpdateWrapCameras",
     "48 8B C4 57 48 81 EC 80 00 00 00 80 B9 F8 06 00 00 00 48 8B F9 "
     "0F 84 ?? ?? ?? ?? F3 0F 10 89 FC 06 00 00 48 89 58 08 48 89 68 10 48 89 70 18",
-    false
+    true
 };
 
 inline int HexNibble(char c) {
@@ -118,6 +118,19 @@ inline std::vector<PatternByte> ParsePattern(const char* sig) {
         }
     }
     return out;
+}
+
+inline bool MatchesPatternAt(const uint8_t* data, size_t available, const char* sig) {
+    auto pat = ParsePattern(sig);
+    if (!data || pat.empty() || available < pat.size()) {
+        return false;
+    }
+    for (size_t j = 0; j < pat.size(); ++j) {
+        if (!pat[j].wildcard && data[j] != pat[j].value) {
+            return false;
+        }
+    }
+    return true;
 }
 
 inline PatternMatchResult ScanPattern(const uint8_t* data, size_t size, const char* sig) {

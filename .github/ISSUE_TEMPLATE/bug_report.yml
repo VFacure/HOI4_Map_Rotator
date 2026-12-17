@@ -1,0 +1,62 @@
+name: Bug or crash
+description: Something went wrong with the mod on a supported Hearts of Iron IV version.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting it. `hoi4_map_rotator.log` is in your Hearts of Iron IV folder (where `hoi4.exe` is).
+        The most useful check: does the same thing happen without the mod? Move `version.dll` out of the folder and
+        try again.
+  - type: input
+    id: version
+    attributes:
+      label: Game version
+      description: As shown on the launcher or main menu (for example, "Operation Postern v1.20.2.1 (cd8b)").
+    validations:
+      required: true
+  - type: input
+    id: release
+    attributes:
+      label: Mod release
+      description: The release you installed, for example 1.1.0.
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you saw, what you were doing, and whether camera rotation, panning or province clicking was affected.
+    validations:
+      required: true
+  - type: dropdown
+    id: without
+    attributes:
+      label: Does it also happen without the mod?
+      options:
+        - I haven't tried
+        - No, only with the mod
+        - Yes, without it too
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: hoi4_map_rotator.log
+      description: Drag the file in here, or paste its contents.
+    validations:
+      required: true
+  - type: textarea
+    id: config
+    attributes:
+      label: hoi4_map_rotator.ini
+      description: Paste your config if you changed any defaults.
+    validations:
+      required: false
+  - type: textarea
+    id: mods
+    attributes:
+      label: Mods
+      description: Your playset's mods from the launcher, or "no mods".
+    validations:
+      required: true
